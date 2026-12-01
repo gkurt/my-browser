@@ -1,10 +1,10 @@
 core:changelogs:
-  - content: "---\npackages:\n  my-browser:\n    type: minor\n---\n\n### First release: agent-browser on a logged-in Chrome profile that looks and acts like you\n\n`my-browser login <url>` opens a visible window to log in by hand; every later command runs headless on the same profile, with headed Chrome's fingerprint, real key presses and mouse-wheel scrolling, and a recording of the session. Profiles live in the project, in `.my-browser/profiles/<name>`.\n"
-    filename: first-release.md
+  - content: "---\npackages:\n  my-browser:\n    type: minor\n---\n\n### `my-browser start-page <url>` sets a page that `login` and a bare `open` go to\n\nIt's kept per profile; `my-browser start-page` prints it, `--clear` removes it, and `my-browser where` shows it. A URL after `login` or `open` still wins. Without one, `login` opens a blank page as before, and a bare `open` stops and says how to set it.\n"
+    filename: start-page.md
     v: 0.0.0
 core:packages:
   - changelogIds:
-      - first-release.md
+      - start-page.md
     id: npm:my-browser
     updated: true
 npm:packages:
