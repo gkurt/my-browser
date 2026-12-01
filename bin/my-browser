@@ -6,7 +6,8 @@
 #   my-browser login [url]                visible window; log in by hand, then `my-browser stop`
 #   my-browser <command...>               any agent-browser command, headless
 #   my-browser --profile work <command>   use another profile (default: "default")
-#   my-browser where                      print the profile, recordings and session
+#   my-browser start-page [url|--clear]   show or set the page `login` and a bare `open` go to
+#   my-browser where                      print the profile, start page, recordings and session
 #   my-browser stop                       close the browser
 #
 # Profiles live in the project, in .my-browser/profiles/<name>. The project is the
@@ -32,7 +33,7 @@ PKG="$(cd "$(dirname "$self")/.." && pwd)"
 DIST="$PKG/dist"
 CHROME_APP="/Applications/Google Chrome.app"
 
-usage() { sed -n '2,20p' "$self" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,21p' "$self" | sed 's/^# \{0,1\}//'; }
 
 profile_arg="${MY_BROWSER_PROFILE:-default}"
 while [[ $# -gt 0 ]]; do
@@ -81,16 +82,27 @@ SESSION="mb-$(basename "$PROFILE")-$(printf %s "$PROFILE" | cksum | cut -d' ' -f
 RECORDINGS="${MY_BROWSER_RECORDINGS:-$HOME_DIR/recordings}"
 [[ $RECORDINGS == off ]] && RECORDINGS=""
 
+# The profile's start page, set once with `my-browser start-page <url>`.
+START_PAGE_FILE="$STATE/start-page"
+START_PAGE="$(cat "$START_PAGE_FILE" 2>/dev/null || true)"
+
 if [[ ${1:-} == where ]]; then
   echo "profile     $PROFILE"
+  echo "start page  ${START_PAGE:-none}"
   echo "recordings  ${RECORDINGS:-off}"
   echo "session     $SESSION"
   echo "agent       $("$AGENT_BROWSER" --version) ($AGENT_BROWSER)"
   exit 0
 fi
 
-[[ -d $CHROME_APP ]] || die "Google Chrome isn't in /Applications"
-[[ -f $DIST/stealth.mjs ]] || die "not built yet; run bun run build in $PKG"
+if [[ ${1:-} == start-page && $# -eq 1 ]]; then
+  [[ -n $START_PAGE ]] && echo "$START_PAGE"
+  exit 0
+fi
+if [[ ${1:-} == open && $# -eq 1 ]]; then
+  [[ -n $START_PAGE ]] || die "no start page for this profile; set one with: my-browser start-page <url>"
+  set -- open "$START_PAGE"
+fi
 
 # Logged-in cookies are as good as passwords: keep them out of git and away from
 # other users.
@@ -102,6 +114,20 @@ fi
 [[ -d $PROFILE ]] || { mkdir -p "$PROFILE"; chmod 700 "$PROFILE"; }
 mkdir -p "$STATE"
 [[ -n $RECORDINGS ]] && mkdir -p "$RECORDINGS"
+
+if [[ ${1:-} == start-page ]]; then
+  [[ $# -eq 2 ]] || die "usage: my-browser start-page [url|--clear]"
+  if [[ $2 == --clear ]]; then
+    rm -f "$START_PAGE_FILE"
+  else
+    [[ $2 =~ ^[^[:space:]]+$ ]] || die "a start page is one URL, without spaces: $2"
+    echo "$2" >"$START_PAGE_FILE"
+  fi
+  exit 0
+fi
+
+[[ -d $CHROME_APP ]] || die "Google Chrome isn't in /Applications"
+[[ -f $DIST/stealth.mjs ]] || die "not built yet; run bun run build in $PKG"
 
 ab() { "$AGENT_BROWSER" --session "$SESSION" "$@"; }
 
@@ -324,7 +350,7 @@ run() {
 case "$1" in
   stop) log_command 0 "$(date +%s)" stop; stop ;;
   login)
-    MY_BROWSER_HEADED=1 ensure && run open "${2:-about:blank}"
+    MY_BROWSER_HEADED=1 ensure && run open "${2:-${START_PAGE:-about:blank}}"
     echo "Log in by hand in the window, then run: my-browser${profile_arg:+ --profile $profile_arg} stop"
     ;;
   *) ensure && run "$@" ;;

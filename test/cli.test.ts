@@ -91,6 +91,42 @@ describe('where', () => {
   });
 });
 
+describe('start-page', () => {
+  test('none until set', () => {
+    const dir = tempDir();
+    expect(where(dir)['start page']).toBe('none');
+    expect(run(dir, ['start-page'])).toEqual({ code: 0, out: '', err: '' });
+    expect(fs.readdirSync(dir)).toEqual([]);
+  });
+
+  test('is kept per profile', () => {
+    const dir = tempDir();
+    expect(run(dir, ['start-page', 'https://example.com/home']).code).toBe(0);
+    expect(run(dir, ['start-page']).out).toBe('https://example.com/home\n');
+    expect(where(dir)['start page']).toBe('https://example.com/home');
+    expect(where(dir, ['--profile', 'work'])['start page']).toBe('none');
+  });
+
+  test('--clear removes it', () => {
+    const dir = tempDir();
+    run(dir, ['start-page', 'https://example.com']);
+    expect(run(dir, ['start-page', '--clear']).code).toBe(0);
+    expect(where(dir)['start page']).toBe('none');
+  });
+
+  test('refuses anything but one URL', () => {
+    const dir = tempDir();
+    expect(run(dir, ['start-page', 'two words']).code).toBe(1);
+    expect(run(dir, ['start-page', 'a', 'b']).code).toBe(1);
+  });
+
+  test('a bare open without one says how to set it', () => {
+    const { code, err } = run(tempDir(), ['open']);
+    expect(code).toBe(1);
+    expect(err).toContain('my-browser start-page <url>');
+  });
+});
+
 describe('arguments', () => {
   test('refuses a profile name that is a path in disguise', () => {
     const { code, err } = run(tempDir(), ['--profile', '..', 'where']);

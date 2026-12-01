@@ -41,6 +41,21 @@ my-browser stop
 
 Any agent-browser command works; my-browser passes it through.
 
+### Start page
+
+Set a page once per profile, and `login` and a bare `open` go there:
+
+```bash
+my-browser start-page https://github.com   # set it
+my-browser login                           # visible window on github.com
+my-browser open                            # headless, on github.com
+my-browser start-page                      # print it
+my-browser start-page --clear              # back to none
+```
+
+`login` without a start page opens a blank page; `open` without one stops and
+says how to set it. A URL after either still wins.
+
 ### Profiles
 
 A profile is one Chrome profile: one set of logged-in accounts. It can hold
@@ -58,7 +73,7 @@ Profiles live in the project, not in your home folder:
 <project>/.my-browser/
   .gitignore                  "*": nothing in here is ever committed
   profiles/<name>/            the Chrome profile (cookies, storage)
-  profiles/<name>.state/      my-browser's own files for that profile
+  profiles/<name>.state/      my-browser's own files for that profile, and its start page
   recordings/<date>/<time>-<headless|headed>/
 ```
 
