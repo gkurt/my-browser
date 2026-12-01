@@ -1,0 +1,71 @@
+{
+  "name": "my-browser",
+  "version": "0.0.1",
+  "type": "module",
+  "description": "agent-browser on a persistent, logged-in Chrome profile that looks and acts like you using Chrome.",
+  "keywords": [
+    "agent",
+    "agent-browser",
+    "automation",
+    "browser",
+    "chrome",
+    "cli",
+    "headless"
+  ],
+  "homepage": "https://github.com/gkurt/my-browser",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/gkurt/my-browser.git"
+  },
+  "bugs": {
+    "url": "https://github.com/gkurt/my-browser/issues"
+  },
+  "license": "MIT",
+  "author": {
+    "name": "Gokhan Kurt",
+    "email": "krtgkn@gmail.com",
+    "url": "https://gkurt.com"
+  },
+  "bin": {
+    "my-browser": "./bin/my-browser"
+  },
+  "files": [
+    "bin",
+    "dist",
+    "AGENTS.template.md",
+    "README.md",
+    "LICENSE"
+  ],
+  "os": [
+    "darwin"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "imports": {
+    "#*": "./*"
+  },
+  "scripts": {
+    "dev": "tsdown --watch",
+    "build": "tsdown",
+    "prepack": "tsdown",
+    "lint": "oxlint && bun fmt --check",
+    "fix": "oxlint --fix && bun fmt",
+    "test": "bun test",
+    "checks": "bun run lint && bun check && bun run test",
+    "prepare": "git config core.hooksPath .githooks || true",
+    "staged": "bun scripts/staged.ts",
+    "tegami": "bun scripts/tegami.mts"
+  },
+  "dependencies": {
+    "agent-browser": "^0.45.0"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.4.5",
+    "oxlint": "^1.96.0",
+    "oxlint-tsgolint": "^7.0.2009",
+    "tegami": "^1.5.0",
+    "tsdown": "^0.23.7",
+    "typescript": "^7.1.0-beta"
+  }
+}

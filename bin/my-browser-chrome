@@ -1,0 +1,15 @@
+#!/bin/bash
+# Chrome, plus the launch flags bin/my-browser wrote for this profile. agent-browser runs
+# this as its browser executable: its --args option splits on commas, and the
+# user-agent and window size both contain them.
+# Flags come from <profile>.state/chrome-args, one per line.
+for arg in "$@"; do
+  [[ $arg == --user-data-dir=* ]] && state="${arg#--user-data-dir=}.state"
+done
+extra=()
+if [[ -n ${state:-} && -f $state/chrome-args ]]; then
+  while IFS= read -r line; do [[ -n $line ]] && extra+=("$line"); done <"$state/chrome-args"
+fi
+# Ours go last: Chrome keeps the last copy of a flag, and agent-browser passes its
+# own --window-size.
+exec "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" "$@" "${extra[@]}"

@@ -1,0 +1,22 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+      - run: bun i
+      - run: bun run lint
+      - run: bun check
+      - run: bun run test
+      - run: bun run build
+      # What npm would publish: the launcher, its Chrome wrapper and the built helpers.
+      - run: bun pm pack --dry-run

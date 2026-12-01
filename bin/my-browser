@@ -1,0 +1,331 @@
+#!/usr/bin/env bash
+# agent-browser on a persistent, logged-in Chrome profile, with a headless
+# fingerprint that matches headed Chrome, human-paced typing and scrolling, and a
+# recording of every session.
+#
+#   my-browser login [url]                visible window; log in by hand, then `my-browser stop`
+#   my-browser <command...>               any agent-browser command, headless
+#   my-browser --profile work <command>   use another profile (default: "default")
+#   my-browser where                      print the profile, recordings and session
+#   my-browser stop                       close the browser
+#
+# Profiles live in the project, in .my-browser/profiles/<name>. The project is the
+# nearest folder above the current one that has a .my-browser folder, else the git
+# repository root, else the current folder.
+#
+# Settings (environment):
+#   MY_BROWSER_PROFILE=<name|path>   profile name, or a path to a profile folder
+#   MY_BROWSER_HOME=<dir>            where .my-browser lives (default: found as above)
+#   MY_BROWSER_RECORDINGS=<dir|off>  where recordings go (default: .my-browser/recordings)
+#   MY_BROWSER_HEADED=1              run in a visible window
+set -euo pipefail
+
+die() { echo "my-browser: $*" >&2; exit 1; }
+
+# The package folder, through npm's symlink in the global bin folder.
+self="${BASH_SOURCE[0]}"
+while [[ -L $self ]]; do
+  link="$(readlink "$self")"
+  [[ $link == /* ]] && self="$link" || self="$(dirname "$self")/$link"
+done
+PKG="$(cd "$(dirname "$self")/.." && pwd)"
+DIST="$PKG/dist"
+CHROME_APP="/Applications/Google Chrome.app"
+
+usage() { sed -n '2,20p' "$self" | sed 's/^# \{0,1\}//'; }
+
+profile_arg="${MY_BROWSER_PROFILE:-default}"
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --profile) [[ $# -ge 2 ]] || die "--profile needs a name"; profile_arg=$2; shift 2 ;;
+    --profile=*) profile_arg=${1#--profile=}; shift ;;
+    *) break ;;
+  esac
+done
+
+case "${1:-}" in "" | help | -h | --help) usage; exit 0 ;; esac
+
+# Our own agent-browser dependency, never whichever one is on PATH: in our
+# node_modules, or a parent's when npm hoisted it.
+AGENT_BROWSER=""
+dir="$PKG"
+while [[ $dir != / ]]; do
+  [[ -x $dir/node_modules/.bin/agent-browser ]] && { AGENT_BROWSER="$dir/node_modules/.bin/agent-browser"; break; }
+  dir="$(dirname "$dir")"
+done
+[[ -n $AGENT_BROWSER ]] || die "agent-browser is missing; run bun install in $PKG"
+
+# The project's .my-browser folder. Never the home folder's own: profiles stay in
+# their project.
+find_home() {
+  local dir=$PWD
+  while [[ $dir != / && $dir != "$HOME" ]]; do
+    [[ -d $dir/.my-browser ]] && { echo "$dir/.my-browser"; return; }
+    dir="$(dirname "$dir")"
+  done
+  echo "$(git rev-parse --show-toplevel 2>/dev/null || echo "$PWD")/.my-browser"
+}
+HOME_DIR="${MY_BROWSER_HOME:-$(find_home)}"
+
+if [[ $profile_arg == */* ]]; then
+  PROFILE="$profile_arg"
+else
+  [[ $profile_arg =~ ^[A-Za-z0-9_-][A-Za-z0-9._-]*$ ]] ||
+    die "profile names are letters, digits, '.', '_' and '-', and don't start with '.': $profile_arg"
+  PROFILE="$HOME_DIR/profiles/$profile_arg"
+fi
+STATE="$PROFILE.state"
+# agent-browser session names are global, so tie the session to this profile folder.
+SESSION="mb-$(basename "$PROFILE")-$(printf %s "$PROFILE" | cksum | cut -d' ' -f1)"
+
+RECORDINGS="${MY_BROWSER_RECORDINGS:-$HOME_DIR/recordings}"
+[[ $RECORDINGS == off ]] && RECORDINGS=""
+
+if [[ ${1:-} == where ]]; then
+  echo "profile     $PROFILE"
+  echo "recordings  ${RECORDINGS:-off}"
+  echo "session     $SESSION"
+  echo "agent       $("$AGENT_BROWSER" --version) ($AGENT_BROWSER)"
+  exit 0
+fi
+
+[[ -d $CHROME_APP ]] || die "Google Chrome isn't in /Applications"
+[[ -f $DIST/stealth.mjs ]] || die "not built yet; run bun run build in $PKG"
+
+# Logged-in cookies are as good as passwords: keep them out of git and away from
+# other users.
+if [[ ! -d $HOME_DIR ]]; then
+  mkdir -p "$HOME_DIR"
+  chmod 700 "$HOME_DIR"
+  echo '*' >"$HOME_DIR/.gitignore"
+fi
+[[ -d $PROFILE ]] || { mkdir -p "$PROFILE"; chmod 700 "$PROFILE"; }
+mkdir -p "$STATE"
+[[ -n $RECORDINGS ]] && mkdir -p "$RECORDINGS"
+
+ab() { "$AGENT_BROWSER" --session "$SESSION" "$@"; }
+
+running() {
+  ab session info --json 2>/dev/null | grep -q '"active":true'
+}
+
+stealth_alive() {
+  [[ -f "$STATE/stealth.ready" ]] && kill -0 "$(cat "$STATE/stealth.ready")" 2>/dev/null
+}
+
+recorder_alive() {
+  [[ -z $RECORDINGS ]] && return 0
+  local dir
+  dir="$(cat "$STATE/recording" 2>/dev/null)" || return 1
+  [[ -f "$dir/recorder.pid" ]] && kill -0 "$(cat "$dir/recorder.pid")" 2>/dev/null
+}
+
+# Starts a recording of the running browser in a new session folder. The recorder
+# finishes the video by itself when the browser closes, however that happens.
+start_recorder() {
+  [[ -z $RECORDINGS ]] && { rm -f "$STATE/recording"; return; }
+  local mode=$1 dir
+  dir="$RECORDINGS/$(date +%Y-%m-%d)/$(date +%H%M%S)-$mode"
+  mkdir -p "$dir"
+  nohup node "$DIST/recorder.mjs" "$(ab get cdp-url)" "$dir" >/dev/null 2>"$dir/recorder.log" &
+  echo "$dir" >"$STATE/recording"
+  date +%s >"$STATE/recording-start"
+}
+
+# Encodes sessions whose recorder was killed before it could (crash, reboot).
+encode_leftovers() {
+  [[ -z $RECORDINGS ]] && return
+  local frames dir
+  for frames in "$RECORDINGS"/*/*/frames; do
+    [[ -d $frames ]] || continue
+    dir="$(dirname "$frames")"
+    [[ -f "$dir/recorder.pid" ]] && kill -0 "$(cat "$dir/recorder.pid")" 2>/dev/null && continue
+    rm -f "$dir/recorder.pid"
+    nohup node "$DIST/recorder.mjs" --encode "$dir" >/dev/null 2>&1 &
+  done
+}
+
+# Appends "+MM:SS  <command>  -> exit N" to the session's commands.log.
+log_command() {
+  local rc=$1 started=$2
+  shift 2
+  [[ -z $RECORDINGS ]] && return 0
+  local dir t0
+  dir="$(cat "$STATE/recording" 2>/dev/null)" || return 0
+  t0="$(cat "$STATE/recording-start" 2>/dev/null)" || return 0
+  local s=$((started - t0))
+  printf '+%02d:%02d  %s  -> exit %d\n' $((s / 60)) $((s % 60)) "$*" "$rc" >>"$dir/commands.log"
+}
+
+stop() {
+  running && ab close >/dev/null 2>&1 || true
+  if [[ -f "$STATE/stealth.ready" ]]; then kill "$(cat "$STATE/stealth.ready")" 2>/dev/null || true; fi
+  rm -f "$STATE/stealth.ready" "$STATE/mode"
+}
+
+# Headless Chrome has one 800x600 screen and a 1280x720 window. Give it what
+# headed Chrome gets: this Mac's displays, laid out as macOS has them, each with
+# its size, scale and menu bar / Dock insets. The window always opens on the
+# primary display (the laptop's), at Chrome's default size for it, in both modes.
+# Prints the Chrome flags: --screen-info first, then the window size and position.
+display_flags() {
+  osascript -l JavaScript -e '
+    ObjC.import("AppKit");
+    const all = $.NSScreen.screens;
+    // Chrome measures in points from the primary display top-left, y pointing down.
+    const primaryH = all.objectAtIndex(0).frame.size.height;
+    let screens = "", window = "";
+    for (let i = 0; i < all.count; i++) {
+      const s = all.objectAtIndex(i), f = s.frame, v = s.visibleFrame, k = s.backingScaleFactor;
+      let top = f.origin.y + f.size.height - v.origin.y - v.size.height;
+      // macOS only reports the menu bar on the display that has focus right now,
+      // but headed Chrome saw a 30pt one on the unfocused external display too.
+      if (top === 0) top = 30;
+      const bottom = v.origin.y - f.origin.y, left = v.origin.x - f.origin.x;
+      const right = f.origin.x + f.size.width - v.origin.x - v.size.width;
+      const x = f.origin.x, y = primaryH - f.origin.y - f.size.height;
+      const px = (n) => Math.round(n * k);
+      // Chrome reports 10-bit color on HDR-capable displays (the XDR panel).
+      const depth = s.maximumPotentialExtendedDynamicRangeColorComponentValue > 1 ? 30 : 24;
+      screens += `{${x},${y} ${px(f.size.width)}x${px(f.size.height)} devicePixelRatio=${k} colorDepth=${depth}` +
+        ` workAreaTop=${px(top)} workAreaBottom=${px(bottom)} workAreaLeft=${px(left)} workAreaRight=${px(right)}}`;
+      if (i === 0) {
+        // Headed Chrome default window: 1200x1006, shrunk to fit the usable area.
+        const availW = f.size.width - left - right, availH = f.size.height - top - bottom;
+        const w = Math.min(1200, availW), h = Math.min(1006, availH);
+        window = `--window-size=${w},${h}\n--window-position=${x + left + Math.floor((availW - w) / 2)},${y + top}`;
+      }
+    }
+    `--screen-info=${screens}\n${window}`' || die "couldn't read the display layout"
+}
+
+# What headed Chrome sends: the frozen macOS string with the major version only.
+user_agent() {
+  local major
+  major="$(defaults read "$CHROME_APP/Contents/Info" CFBundleShortVersionString | cut -d. -f1)"
+  echo "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/$major.0.0.0 Safari/537.36"
+}
+
+launch() {
+  local mode=$1
+  local args=(--executable-path "$PKG/bin/my-browser-chrome" --profile "$PROFILE" --no-webmcp --input-mode human)
+  {
+    echo "--disable-blink-features=AutomationControlled"
+    if [[ $mode == headless ]]; then
+      echo "--user-agent=$(user_agent)"
+      display_flags
+    else
+      display_flags | grep -v '^--screen-info'
+    fi
+  } >"$STATE/chrome-args"
+
+  encode_leftovers
+  if [[ $mode == headed ]]; then
+    ab "${args[@]}" --headed open about:blank >/dev/null
+    start_recorder "$mode"
+  else
+    ab "${args[@]}" open about:blank >/dev/null
+    start_recorder "$mode"
+    local url
+    url="$(ab get cdp-url)"
+    rm -f "$STATE/stealth.ready"
+    nohup node "$DIST/stealth.mjs" "$url" "$STATE" "$CHROME_APP/Contents/MacOS/Google Chrome" >/dev/null 2>&1 &
+    # First run per Chrome version also probes a throwaway Chrome (a few seconds).
+    for _ in $(seq 300); do
+      [[ -f "$STATE/stealth.ready" ]] && break
+      kill -0 $! 2>/dev/null || break
+      perl -e 'select undef, undef, undef, 0.1'
+    done
+    if ! stealth_alive; then
+      ab close >/dev/null 2>&1 || true
+      die "fingerprint patcher failed to start; see $STATE/stealth.log"
+    fi
+    # The tab that already existed was patched on attach; reload so its document
+    # picks up the override too.
+    ab reload >/dev/null
+  fi
+  echo "$mode" >"$STATE/mode"
+  rm -f "$STATE/pointer-placed"
+}
+
+ensure() {
+  local want=headless
+  [[ ${MY_BROWSER_HEADED:-} == 1 ]] && want=headed
+  local have=""
+  [[ -f "$STATE/mode" ]] && have="$(cat "$STATE/mode")"
+  if running && [[ $have == "$want" ]] && { [[ $want == headed ]] || stealth_alive; }; then
+    recorder_alive || start_recorder "$want"
+    return
+  fi
+  stop
+  launch "$want"
+}
+
+# agent-browser's scroll jumps the page by script, with no input events at all.
+# Scroll the way a hand on a mouse wheel does instead: real wheel events in small,
+# uneven ticks with uneven gaps, starting gently, from a pointer resting over the
+# page. Usage: human_scroll [up|down|left|right] [pixels]
+human_scroll() {
+  local dir=${1:-down} amount=${2:-300} sign=1 horizontal=0
+  case $dir in
+    up) sign=-1 ;;
+    left) sign=-1 horizontal=1 ;;
+    right) horizontal=1 ;;
+  esac
+  local cmds=()
+  if [[ ! -f "$STATE/pointer-placed" ]]; then
+    cmds+=("mouse move $((300 + RANDOM % 500)) $((250 + RANDOM % 400)) --human")
+    cmds+=("wait $((200 + RANDOM % 400))")
+  fi
+  local left=$amount n=0 tick
+  while ((left > 0)); do
+    if ((n < 2)); then tick=$((40 + RANDOM % 41)); else tick=$((60 + RANDOM % 61)); fi
+    ((tick > left)) && tick=$left
+    if ((horizontal)); then cmds+=("mouse wheel 0 $((sign * tick))"); else cmds+=("mouse wheel $((sign * tick))"); fi
+    left=$((left - tick)) n=$((n + 1))
+    # Mostly a quick rhythm, sometimes a short hesitation.
+    if ((RANDOM % 7 == 0)); then cmds+=("wait $((200 + RANDOM % 400))"); else cmds+=("wait $((30 + RANDOM % 90))"); fi
+  done
+  ab batch --bail "${cmds[@]}" >/dev/null
+  touch "$STATE/pointer-placed"
+}
+
+# agent-browser's keyboard type fires bare input events, every key in the same
+# millisecond, with no keydown or keyup. Type with real, human-paced key presses
+# instead (see src/type.ts). Usage: human_type <text>
+human_type() {
+  node "$DIST/type.mjs" "$(ab get cdp-url)" "$(ab get url)" "$1"
+}
+
+# Runs one agent-browser command and logs it to the session's commands.log.
+run() {
+  local started rc=0
+  started="$(date +%s)"
+  case "$1" in
+    scroll)
+      if [[ " $* " == *" -s "* || " $* " == *" --selector "* ]]; then
+        ab "$@" || rc=$?
+      else
+        human_scroll "${@:2}" || rc=$?
+      fi
+      ;;
+    keyboard)
+      if [[ ${2:-} == type ]]; then human_type "${3:-}" || rc=$?; else ab "$@" || rc=$?; fi
+      ;;
+    *)
+      ab "$@" || rc=$?
+      case "$1" in mouse | hover | click | dblclick) touch "$STATE/pointer-placed" ;; esac
+      ;;
+  esac
+  log_command "$rc" "$started" "$@"
+  return "$rc"
+}
+
+case "$1" in
+  stop) log_command 0 "$(date +%s)" stop; stop ;;
+  login)
+    MY_BROWSER_HEADED=1 ensure && run open "${2:-about:blank}"
+    echo "Log in by hand in the window, then run: my-browser${profile_arg:+ --profile $profile_arg} stop"
+    ;;
+  *) ensure && run "$@" ;;
+esac
