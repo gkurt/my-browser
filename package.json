@@ -1,6 +1,6 @@
 {
   "name": "my-browser",
-  "version": "0.0.1",
+  "version": "0.1.0",
   "type": "module",
   "description": "agent-browser on a persistent, logged-in Chrome profile that looks and acts like you using Chrome.",
   "keywords": [

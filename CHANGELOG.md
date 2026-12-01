@@ -1,7 +1,4 @@
----
-packages:
-  'my-browser': minor
----
+## my-browser@0.1.0
 
 ### First release: agent-browser on a logged-in Chrome profile that looks and acts like you
 
